@@ -24,7 +24,8 @@ tcmalloc = ["dep:vyges-tcmalloc-lib"]
 [dependencies]
 vyges-layout = { git = "https://github.com/vyges-tools/layout", branch = "main" }
 # The SPICE netlist reader lives in the shared vyges-loom foundation.
-vyges-loom = { git = "https://github.com/vyges-tools/loom", branch = "main" }
+# The rule-deck reader for script decks (first line `#! tvf`) is on loom deck-tvf; back to main when it merges.
+vyges-loom = { git = "https://github.com/vyges-tools/loom", branch = "deck-tvf" }
 # Structured events (vyges-events/1.0) for the MCP causal trail. Core-only.
 vyges-events = { git = "https://github.com/vyges-tools/events", branch = "main", default-features = false }
 

@@ -35,6 +35,9 @@ pub mod job;
 // resolving across the engine.
 pub use vyges_layout as layout;
 pub mod extract; // native device extraction (GDS -> netlist)
+/// A foundry LVS rule deck (Calibre rule text, script decks read through the shared reader): devices,
+/// connectivity, comparison tolerances and ERC checks as the deck writes them.
+pub mod lvs_deck;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COPYRIGHT: &str = "© 2026 Vyges. All Rights Reserved.  https://vyges.com";

@@ -42,6 +42,7 @@ usage:
   vyges loom lvs run     JOB [-o OUT] [--json] [--fail-on-mismatch]
   vyges loom lvs extract GDS (--rules RULES | --pdk NAME) [--top CELL] [-o out.spice]
   vyges loom lvs check   JOB
+  vyges loom lvs deck-inventory DECK [-o OUT]
   vyges loom lvs demo         [-o OUT] [--json]
 
 A JOB is a small declarative `.lvs` file: the layout side as a SPICE netlist
@@ -49,6 +50,9 @@ A JOB is a small declarative `.lvs` file: the layout side as a SPICE netlist
 the `schematic:` and an optional `top:`. The compare is name-independent (graph
 colour-refinement); a mismatch reports the unmatched device/net classes.
 `extract` runs native device extraction (GDS/OASIS -> SPICE) on its own.
+`deck-inventory` reads a foundry LVS deck (rule text, or a `#! tvf` script deck
+run through tclsh: VYGES_TCLSH or PATH) and lists its devices, tolerances,
+supply names and ERC selection.
 
 Extraction rules come from `--rules`/`rules:` directly, or are resolved from a
 PDK by `--pdk`/`pdk:` NAME via the installed pdk-store (its `lvs_device_rules`).
@@ -429,6 +433,19 @@ pub fn main() {
                 Err(e) => {
                     diag!("error: {e}");
                     exit(1);
+                }
+            }
+        }
+        "deck-inventory" => {
+            let Some(deck) = cli.positionals.get(1) else {
+                eprintln!("usage: vyges-lvs deck-inventory DECK [-o OUT]");
+                exit(2);
+            };
+            match vyges_lvs::lvs_deck::LvsDeck::read(std::path::Path::new(deck), &std::env::vars().collect()) {
+                Ok(d) => write_out(&d.inventory(), &cli),
+                Err(e) => {
+                    diag!("error: {deck}: {e}");
+                    exit(2);
                 }
             }
         }
