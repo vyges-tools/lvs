@@ -43,6 +43,7 @@ usage:
   vyges loom lvs extract GDS (--rules RULES | --pdk NAME) [--top CELL] [-o out.spice]
   vyges loom lvs check   JOB
   vyges loom lvs deck-inventory DECK [-o OUT]
+  vyges loom lvs deck-extract GDS --deck DECK [--top CELL] [-o OUT]
   vyges loom lvs demo         [-o OUT] [--json]
 
 A JOB is a small declarative `.lvs` file: the layout side as a SPICE netlist
@@ -52,7 +53,9 @@ colour-refinement); a mismatch reports the unmatched device/net classes.
 `extract` runs native device extraction (GDS/OASIS -> SPICE) on its own.
 `deck-inventory` reads a foundry LVS deck (rule text, or a `#! tvf` script deck
 run through tclsh: VYGES_TCLSH or PATH) and lists its devices, tolerances,
-supply names and ERC selection.
+supply names and ERC selection. `deck-extract` extracts a layout's devices under
+such a deck; layer forms, statements and properties it does not evaluate are
+listed as comments, never replaced by another reading.
 
 Extraction rules come from `--rules`/`rules:` directly, or are resolved from a
 PDK by `--pdk`/`pdk:` NAME via the installed pdk-store (its `lvs_device_rules`).
@@ -107,6 +110,7 @@ struct Cli {
     sponsor: bool,
     star: bool,
     rules: Option<String>,
+    deck: Option<String>,
     pdk: Option<String>,
     top: Option<String>,
 }
@@ -139,6 +143,10 @@ fn parse_cli(args: &[String]) -> Cli {
         match args[i].as_str() {
             "-o" => {
                 c.out = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--deck" => {
+                c.deck = args.get(i + 1).cloned();
                 i += 1;
             }
             "--rules" => {
@@ -430,6 +438,33 @@ pub fn main() {
                         );
                     }
                 }
+                Err(e) => {
+                    diag!("error: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "deck-extract" => {
+            let (Some(gds), Some(deck)) = (cli.positionals.get(1), cli.deck.as_ref()) else {
+                eprintln!("usage: vyges-lvs deck-extract GDS --deck DECK [--top CELL] [-o OUT]");
+                exit(2);
+            };
+            let d = match vyges_lvs::lvs_deck::LvsDeck::read(std::path::Path::new(deck), &std::env::vars().collect()) {
+                Ok(d) => d,
+                Err(e) => {
+                    diag!("error: {deck}: {e}");
+                    exit(2);
+                }
+            };
+            let lib = match vyges_lvs::layout::gds::Library::load_any(gds) {
+                Ok(l) => l,
+                Err(e) => {
+                    diag!("error: {gds}: {e}");
+                    exit(2);
+                }
+            };
+            match vyges_lvs::deck_extract::extract(&lib, cli.top.as_deref(), &d) {
+                Ok(x) => write_out(&vyges_lvs::deck_extract::to_spice(&x), &cli),
                 Err(e) => {
                     diag!("error: {e}");
                     exit(1);

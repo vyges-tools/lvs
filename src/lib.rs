@@ -38,6 +38,12 @@ pub mod extract; // native device extraction (GDS -> netlist)
 /// A foundry LVS rule deck (Calibre rule text, script decks read through the shared reader): devices,
 /// connectivity, comparison tolerances and ERC checks as the deck writes them.
 pub mod lvs_deck;
+/// Rectilinear regions (polygons, touch/overlap, perimeters) for deck-driven extraction.
+pub mod region;
+/// A DEVICE statement's property block, evaluated for one device.
+pub mod deck_props;
+/// Device extraction driven by the foundry LVS deck.
+pub mod deck_extract;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COPYRIGHT: &str = "© 2026 Vyges. All Rights Reserved.  https://vyges.com";
