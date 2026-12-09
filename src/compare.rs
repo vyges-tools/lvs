@@ -84,6 +84,121 @@ fn props_compatible(
     })
 }
 
+/// A tolerance written in a deck's `TRACE PROPERTY`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tol {
+    /// Relative to the source (schematic) value, as a fraction: `TRACE PROPERTY ... 0.1` is 0.1 percent,
+    /// stored as 0.001. A tolerance of 0 asks for an exact match.
+    Relative(f64),
+    /// `TRACE PROPERTY ... t ABSOLUTE`: the values may differ by at most `t`.
+    Absolute(f64),
+}
+
+impl Tol {
+    /// `layout` agrees with `source` under this tolerance. Relative: `|layout - source| <= tol * |source|`
+    /// (the source value is the base). A tiny epsilon absorbs the binary rounding of the decimal values.
+    pub fn agrees(self, layout: f64, source: f64) -> bool {
+        let d = (layout - source).abs();
+        let eps = 1e-9 * layout.abs().max(source.abs()).max(1e-30);
+        match self {
+            Tol::Relative(f) => d <= f * source.abs() + eps,
+            Tol::Absolute(t) => d <= t + eps,
+        }
+    }
+}
+
+/// One traced property: the schematic (source) name, the layout name, and the tolerance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Traced {
+    pub source: String,
+    pub layout: String,
+    pub tol: Tol,
+}
+
+/// The property comparison a deck asks for: per device type (the model, else the element, lowercase), the
+/// properties its `TRACE PROPERTY` statements name. A device type with no traced property has none compared;
+/// a property no statement names is not compared.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeckTolerances {
+    pub by_type: BTreeMap<String, Vec<Traced>>,
+}
+
+impl DeckTolerances {
+    /// The traced properties of an LVS deck. The tolerance number (or the `VARIABLE` it names) is a
+    /// percentage unless `ABSOLUTE` follows it. Returns the table and the statements it could not read.
+    pub fn from_deck(deck: &crate::lvs_deck::LvsDeck) -> (DeckTolerances, Vec<String>) {
+        let mut t = DeckTolerances::default();
+        let mut problems = Vec::new();
+        for tr in &deck.traces {
+            let value = match tr.tolerance.as_deref() {
+                None => Some(0.0),
+                Some(v) => v.parse::<f64>().ok().or_else(|| deck.num(v)),
+            };
+            let Some(v) = value.filter(|v| *v >= 0.0) else {
+                problems.push(format!(
+                    "{}:{} TRACE PROPERTY {} {}: tolerance {:?} is not a number or a numeric VARIABLE; property not compared",
+                    tr.at.0,
+                    tr.at.1,
+                    tr.source,
+                    tr.layout,
+                    tr.tolerance
+                ));
+                continue;
+            };
+            let tol = if tr.absolute { Tol::Absolute(v) } else { Tol::Relative(v / 100.0) };
+            let key = tr.model.as_deref().unwrap_or(&tr.element).to_ascii_lowercase();
+            t.by_type.entry(key).or_default().push(Traced {
+                source: tr.source.to_ascii_lowercase(),
+                layout: tr.layout.to_ascii_lowercase(),
+                tol,
+            });
+        }
+        (t, problems)
+    }
+
+    fn traced(&self, model: &str) -> &[Traced] {
+        self.by_type.get(&model.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+/// How device properties are compared.
+#[derive(Debug, Clone, Copy)]
+pub enum PropCheck<'a> {
+    /// No deck: the significant keys of each device kind ([`sig_keys`]) within one relative tolerance.
+    Fixed(f64),
+    /// The deck's `TRACE PROPERTY` table: only the traced properties, each with its own tolerance.
+    Deck(&'a DeckTolerances),
+}
+
+impl PropCheck<'_> {
+    /// The out-of-tolerance properties between layout device `a` and schematic device `b`, as
+    /// `(property, layout value, source value)`. Only properties present on both sides are compared.
+    fn diffs(&self, a: &Device, b: &Device) -> Vec<(String, f64, f64)> {
+        let mut out = Vec::new();
+        match self {
+            PropCheck::Fixed(tol) => {
+                for key in sig_keys(a.kind) {
+                    if let (Some(&av), Some(&bv)) = (a.params.get(*key), b.params.get(*key)) {
+                        if !within_tol(av, bv, *tol) {
+                            out.push(((*key).to_string(), av, bv));
+                        }
+                    }
+                }
+            }
+            PropCheck::Deck(t) => {
+                for tp in t.traced(&a.model) {
+                    if let (Some(&lv), Some(&sv)) = (a.params.get(&tp.layout), b.params.get(&tp.source)) {
+                        if !tp.tol.agrees(lv, sv) {
+                            out.push((tp.layout.clone(), lv, sv));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LvsResult {
     pub matched: bool,
@@ -213,6 +328,11 @@ fn intern(reg: &mut BTreeMap<String, u64>, key: String) -> u64 {
 /// Compare two netlists. `a` is typically the layout-extracted netlist, `b` the
 /// schematic/reference.
 pub fn compare(a: &Netlist, b: &Netlist) -> LvsResult {
+    compare_with(a, b, PropCheck::Fixed(PROP_TOL))
+}
+
+/// [`compare`] with the property comparison `props` (a deck's `TRACE PROPERTY` table, or one fixed tolerance).
+pub fn compare_with(a: &Netlist, b: &Netlist, props: PropCheck) -> LvsResult {
     // Normalize both sides first (merge parallel + series devices to a fixed point),
     // so fingered/stacked passives and transistors match their schematic equivalent.
     let (ca, cb) = (normalize(a), normalize(b));
@@ -380,14 +500,14 @@ pub fn compare(a: &Netlist, b: &Netlist) -> LvsResult {
     if r.matched {
         // global device order matches `build`: all of A's devices, then all of B's.
         let a_n = a.devices.len();
-        let params: Vec<&std::collections::BTreeMap<String, f64>> = a
-            .devices
-            .iter()
-            .chain(b.devices.iter())
-            .map(|d| &d.params)
-            .collect();
-        let prop_ok = |ai: usize, bi: usize| {
-            props_compatible(g.dev_kind[ai], params[ai], params[bi], PROP_TOL)
+        let devs: Vec<&Device> = a.devices.iter().chain(b.devices.iter()).collect();
+        let prop_ok = |ai: usize, bi: usize| match props {
+            PropCheck::Fixed(tol) => props_compatible(g.dev_kind[ai], &devs[ai].params, &devs[bi].params, tol),
+            // the bijection maps a layout device (side A) to a schematic device (side B)
+            PropCheck::Deck(_) => {
+                let (l, s) = if ai < a_n { (ai, bi) } else { (bi, ai) };
+                props.diffs(devs[l], devs[s]).is_empty()
+            }
         };
 
         let (verdict, vmap) = verify_iso(&g, &dev_c, &net_c, &prop_ok);
@@ -417,7 +537,7 @@ pub fn compare(a: &Netlist, b: &Netlist) -> LvsResult {
                 let (v2, map) = verify_iso(&g, &dev_c, &net_c, &|_, _| true);
                 match v2 {
                     Verify::Verified => {
-                        r.property_diffs = audit_props(&map, a_n, a, b, PROP_TOL);
+                        r.property_diffs = audit_props(&map, a_n, a, b, props);
                         if r.property_diffs.is_empty() {
                             // Same guard on the topology-only retry: only claim `verified` when
                             // the mapping it produced survives the independent audit.
@@ -456,29 +576,19 @@ pub fn compare(a: &Netlist, b: &Netlist) -> LvsResult {
 /// Compare device parameters across the constructed bijection, collecting the
 /// out-of-tolerance ones. `map` is `(a_global, b_global)` device indices; global
 /// order is all of A's devices then all of B's (so `b_global - a_n` indexes B).
-fn audit_props(
-    map: &[(usize, usize)],
-    a_n: usize,
-    a: &Netlist,
-    b: &Netlist,
-    tol: f64,
-) -> Vec<PropDiff> {
+fn audit_props(map: &[(usize, usize)], a_n: usize, a: &Netlist, b: &Netlist, props: PropCheck) -> Vec<PropDiff> {
     let mut diffs = Vec::new();
     for &(ag, bg) in map {
         let (da, db) = (&a.devices[ag], &b.devices[bg - a_n]);
-        for key in sig_keys(da.kind) {
-            if let (Some(&av), Some(&bv)) = (da.params.get(*key), db.params.get(*key)) {
-                if !within_tol(av, bv, tol) {
-                    diffs.push(PropDiff {
-                        kind: da.kind,
-                        a_device: da.name.clone(),
-                        b_device: db.name.clone(),
-                        param: (*key).into(),
-                        a_value: av,
-                        b_value: bv,
-                    });
-                }
-            }
+        for (param, av, bv) in props.diffs(da, db) {
+            diffs.push(PropDiff {
+                kind: da.kind,
+                a_device: da.name.clone(),
+                b_device: db.name.clone(),
+                param,
+                a_value: av,
+                b_value: bv,
+            });
         }
     }
     diffs
@@ -1405,6 +1515,66 @@ mod tests {
             "within-tolerance widths should verify: {r:?}"
         );
         assert!(r.property_diffs.is_empty());
+    }
+
+    /// The deck's TRACE PROPERTY table, from rule text.
+    fn deck_tol(text: &str) -> DeckTolerances {
+        let lines: Vec<vyges_loom::deck::Line> =
+            text.lines().enumerate().map(|(i, t)| vyges_loom::deck::Line { file: "t.lvs".into(), no: i + 1, text: t.to_string() }).collect();
+        let d = crate::lvs_deck::LvsDeck::from_stmts(&vyges_loom::deck::statements(&lines).0);
+        let (t, problems) = DeckTolerances::from_deck(&d);
+        assert!(problems.is_empty(), "{problems:?}");
+        t
+    }
+
+    const ICS_TRACE: &str = "VARIABLE mos_err 0.1\nTRACE PROPERTY MN(nm1p2_svt_lp) W W mos_err\nTRACE PROPERTY MN(nm1p2_svt_lp) L L mos_err\n";
+
+    /// Calibre TRACE PROPERTY: the tolerance is a percentage of the source value, so `mos_err 0.1` is 0.1 %.
+    /// A width 0.2 % off passed the fixed 1 % band; under the deck it is a mismatch.
+    #[test]
+    fn deck_tolerance_is_a_percentage_of_the_source_value() {
+        let t = deck_tol(ICS_TRACE);
+        assert_eq!(t.by_type["nm1p2_svt_lp"][0].tol, Tol::Relative(0.001));
+        let sch = ".subckt c a g s b\nM1 a g s b nm1p2_svt_lp w=1u l=0.06u\n.ends\n";
+        let off_02 = ".subckt c a g s b\nM1 a g s b nm1p2_svt_lp w=1.002u l=0.06u\n.ends\n";
+        let off_005 = ".subckt c a g s b\nM1 a g s b nm1p2_svt_lp w=1.0005u l=0.06u\n.ends\n";
+        assert!(compare(&nl(off_02), &nl(sch)).matched, "the fixed 1 % band accepts 0.2 %");
+        let r = compare_with(&nl(off_02), &nl(sch), PropCheck::Deck(&t));
+        assert!(!r.matched, "0.2 % is outside the deck's 0.1 %: {r:?}");
+        assert_eq!(r.property_diffs.len(), 1);
+        assert_eq!(r.property_diffs[0].param, "w");
+        let r = compare_with(&nl(off_005), &nl(sch), PropCheck::Deck(&t));
+        assert!(r.matched && r.verified, "0.05 % is inside 0.1 %: {r:?}");
+    }
+
+    /// Only traced properties are compared, each with its own tolerance; a type with no trace has none.
+    #[test]
+    fn deck_compares_only_traced_properties() {
+        let t = deck_tol("TRACE PROPERTY re_x W W 10\nTRACE PROPERTY var1 NF NF 0\nTRACE PROPERTY q1 a a 0.5 ABSOLUTE\n");
+        // W 5 % off: inside 10 %; L 50 % off: L is not traced for re_x
+        let sch = "XR1 a b re_x w=1u l=2u\n";
+        let lay = "XR1 a b re_x w=1.05u l=3u\n";
+        assert!(!compare(&nl(lay), &nl(sch)).matched, "the fixed band compares w and l at 1 %");
+        let r = compare_with(&nl(lay), &nl(sch), PropCheck::Deck(&t));
+        assert!(r.matched && r.verified, "{r:?}");
+        // NF NF 0 is exact
+        let r = compare_with(&nl("XV1 a b var1 nf=3\n"), &nl("XV1 a b var1 nf=2\n"), PropCheck::Deck(&t));
+        assert!(!r.matched && r.property_diffs[0].param == "nf", "{r:?}");
+        // a type with no TRACE PROPERTY: nothing compared
+        let r = compare_with(&nl("XU a b untraced w=9u\n"), &nl("XU a b untraced w=1u\n"), PropCheck::Deck(&t));
+        assert!(r.matched, "{r:?}");
+        // ABSOLUTE: a difference, not a percentage
+        assert!(Tol::Absolute(0.5).agrees(10.4, 10.0) && !Tol::Absolute(0.5).agrees(10.6, 10.0));
+        assert_eq!(t.by_type["q1"][0].tol, Tol::Absolute(0.5));
+    }
+
+    /// The base of a relative tolerance is the source value: 10 % of 1.0 admits 1.1 but not 0.89.
+    #[test]
+    fn deck_relative_base_is_the_source() {
+        let t = Tol::Relative(0.10);
+        assert!(t.agrees(1.1, 1.0) && t.agrees(0.9, 1.0));
+        assert!(!t.agrees(0.89, 1.0) && !t.agrees(1.11, 1.0));
+        assert!(Tol::Relative(0.0).agrees(2.0, 2.0) && !Tol::Relative(0.0).agrees(2.0000001, 2.0));
     }
 
     #[test]

@@ -24,7 +24,19 @@ pub fn run_job(job: &LvsJob) -> Result<LvsResult, String> {
         (None, None) => return Err("need `layout` or `layout_gds`".into()),
     };
     let b = load(&job.resolve(&job.schematic), job.top.as_deref())?;
-    let r = compare::compare(&a, &b);
+    let r = match &job.deck {
+        Some(d) => {
+            let path = job.resolve(d);
+            let deck = crate::lvs_deck::LvsDeck::read(std::path::Path::new(&path), &std::env::vars().collect())
+                .map_err(|e| format!("{path}: {e}"))?;
+            let (tol, problems) = compare::DeckTolerances::from_deck(&deck);
+            for p in &problems {
+                eprintln!("warning: {p}");
+            }
+            compare::compare_with(&a, &b, compare::PropCheck::Deck(&tol))
+        }
+        None => compare::compare(&a, &b),
+    };
     emit_input_coverage(&r);
     Ok(r)
 }

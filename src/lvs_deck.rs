@@ -80,6 +80,8 @@ pub struct Trace {
     pub layout: String,
     /// The tolerance as written: a number or a `VARIABLE` name. `None`: none written (exact).
     pub tolerance: Option<String>,
+    /// `ABSOLUTE` follows the tolerance: an absolute difference, not a percentage of the source value.
+    pub absolute: bool,
     pub at: At,
 }
 
@@ -379,14 +381,20 @@ impl LvsDeck {
                     i += 3;
                 }
                 let rest: Vec<String> = toks[i.min(toks.len())..].iter().map(tok_text).collect();
+                let (tolerance, absolute) = match &rest[2.min(rest.len())..] {
+                    [] => (None, false),
+                    [t] => (Some(t.clone()), false),
+                    [t, a] if a.eq_ignore_ascii_case("ABSOLUTE") => (Some(t.clone()), true),
+                    _ => return self.problem(at, format!("TRACE PROPERTY form not read: {}", toks_text(toks))),
+                };
                 match rest.as_slice() {
-                    [s, l] => self.traces.push(Trace { element: element.into(), model, source: s.clone(), layout: l.clone(), tolerance: None, at: at.clone() }),
-                    [s, l, t] => self.traces.push(Trace {
+                    [s, l, ..] => self.traces.push(Trace {
                         element: element.into(),
                         model,
                         source: s.clone(),
                         layout: l.clone(),
-                        tolerance: Some(t.clone()),
+                        tolerance,
+                        absolute,
                         at: at.clone(),
                     }),
                     _ => self.problem(at, format!("TRACE PROPERTY form not read: {}", toks_text(toks))),
@@ -637,6 +645,7 @@ mod tests {
         assert_eq!(d.num("mos_err"), Some(0.1));
         assert_eq!(d.traces[1].tolerance.as_deref(), Some("0"));
         assert_eq!(d.traces[2].tolerance, None);
+        assert!(!d.traces[0].absolute);
         assert_eq!(d.power_names, vec!["?VDD?".to_string(), "?POWER?".to_string()]);
         assert_eq!(d.erc_select, vec!["a", "b", "c"]);
         assert_eq!(d.erc_pathchk.len(), 1);

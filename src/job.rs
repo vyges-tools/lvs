@@ -15,6 +15,12 @@
 //! pdk:        sky130a                # resolve extraction rules from pdk-store …
 //! rules:      sky130.rules           # … or point at a rules file directly
 //! ```
+//!
+//! A foundry LVS deck sets the property comparison (its `TRACE PROPERTY` statements):
+//!
+//! ```text
+//! deck:       foundry.lvs            # tolerances per device type, from the deck
+//! ```
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -25,6 +31,7 @@ pub struct LvsJob {
     pub layout_gds: Option<String>, // OR a GDS to extract natively (needs `rules`)
     pub rules: Option<String>,      // extraction rules for `layout_gds`
     pub pdk: Option<String>,        // OR a pdk-store name whose `lvs_device_rules` supplies `rules`
+    pub deck: Option<String>,       // a foundry LVS deck: property tolerances from its TRACE PROPERTY
     pub schematic: String,
     pub top: Option<String>,
     pub base_dir: String,
@@ -72,6 +79,7 @@ impl LvsJob {
             layout_gds,
             rules: kv.get("rules").filter(|s| !s.is_empty()).cloned(),
             pdk: kv.get("pdk").filter(|s| !s.is_empty()).cloned(),
+            deck: kv.get("deck").filter(|s| !s.is_empty()).cloned(),
             schematic: get("schematic")?,
             top: kv.get("top").filter(|s| !s.is_empty()).cloned(),
             base_dir: base_dir.to_string(),
