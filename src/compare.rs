@@ -976,11 +976,11 @@ fn combine_series(nl: &Netlist) -> Netlist {
 
     // emit in original order: merged device at its lead index, others passed through
     let mut devices = Vec::with_capacity(n);
-    for i in 0..n {
+    for (i, dev) in nl.devices.iter().enumerate().take(n) {
         if let Some(d) = merged.remove(&i) {
             devices.push(d);
         } else if !dropped.contains(&i) {
-            devices.push(nl.devices[i].clone());
+            devices.push(dev.clone());
         }
     }
     Netlist {
