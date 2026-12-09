@@ -192,7 +192,22 @@ pub struct Eval<'a> {
     defs: HashMap<&'a str, &'a [Tok]>,
     cache: HashMap<String, LayerResult>,
     pub conn: Option<Rc<Conn>>,
+    /// Per net, after recognition: the path facts `PATHCHK` selects on.
+    pub paths: Option<Rc<Paths>>,
+    /// Names a rule check defines for itself (`name = expression` inside the check).
+    locals: BTreeSet<String>,
+    local_defs: HashMap<String, Vec<Tok>>,
     stack: Vec<String>,
+}
+
+/// What `PATHCHK` reads per net: a path to a power net, to a ground net, to a labelled net, through the
+/// source-drain of MOS devices and the terminals of resistors; and whether any device pin is on the net.
+#[derive(Debug, Clone, Default)]
+pub struct Paths {
+    pub power: Vec<bool>,
+    pub ground: Vec<bool>,
+    pub labeled: Vec<bool>,
+    pub on_device: Vec<bool>,
 }
 
 fn up(t: Option<&Tok>) -> String {
@@ -234,16 +249,58 @@ const BINARY: &[&[&str]] = &[
     &["HOLES"],
 ];
 
-const PREFIX: &[&str] = &["OR", "AND", "COPY", "SIZE", "EXTENTS", "EXTENT", "HOLES", "DONUT", "AREA", "NET"];
+const PREFIX: &[&str] = &["OR", "AND", "COPY", "SIZE", "EXTENTS", "EXTENT", "HOLES", "DONUT", "AREA", "NET", "PATHCHK"];
 
 impl<'a> Eval<'a> {
     pub fn new(deck: &'a LvsDeck, lay: &'a Layout) -> Eval<'a> {
         let defs = deck.defs.iter().map(|(n, t, _)| (n.as_str(), t.as_slice())).collect();
-        Eval { deck, lay, defs, cache: HashMap::new(), conn: None, stack: Vec::new() }
+        Eval { deck, lay, defs, cache: HashMap::new(), conn: None, paths: None, locals: BTreeSet::new(), local_defs: HashMap::new(), stack: Vec::new() }
     }
 
     fn is_layer(&self, w: &str) -> bool {
-        self.defs.contains_key(w) || self.deck.layers.contains_key(w) || w == "BULK"
+        self.defs.contains_key(w) || self.deck.layers.contains_key(w) || w == "BULK" || self.locals.contains(w)
+    }
+
+    /// Evaluate a layer expression (a rule check's statement).
+    pub fn eval_toks(&mut self, t: &[Tok]) -> Result<Tiles, String> {
+        let mut i = 0;
+        let v = self.expr(t, &mut i)?;
+        if i < t.len() {
+            return Err(format!("form not evaluated: `{}`", toks_text(&t[i..])));
+        }
+        Ok(v)
+    }
+
+    /// Define a name for the current rule check only.
+    pub fn set_local(&mut self, name: &str, def: &[Tok], v: Result<Tiles, String>) {
+        self.locals.insert(name.to_string());
+        self.local_defs.insert(name.to_string(), def.to_vec());
+        self.cache.insert(name.to_string(), v.map(Rc::new));
+    }
+
+    /// Forget the current rule check's own names.
+    pub fn clear_locals(&mut self) {
+        self.local_defs.clear();
+        for n in std::mem::take(&mut self.locals) {
+            self.cache.remove(&n);
+        }
+    }
+
+    /// The connected layer whose nets a layer expression carries: its first (leftmost) layer operand, followed
+    /// through definitions until a layer in the connectivity is reached.
+    fn net_source(&self, t: &[Tok], depth: usize) -> Option<String> {
+        let conn = self.conn.as_ref()?;
+        let w = t.iter().find_map(|x| match x {
+            Tok::Word(w) if self.is_layer(w) => Some(w.as_str()),
+            _ => None,
+        })?;
+        if conn.layers.contains_key(w) {
+            return Some(w.to_string());
+        }
+        match self.local_defs.get(w).map(|v| v.as_slice()).or_else(|| self.defs.get(w).copied()) {
+            Some(d) if depth < 64 => self.net_source(d, depth + 1),
+            _ => None,
+        }
     }
 
     /// A drawn layer: the shapes of every (layer, datatype) its layer numbers read.
@@ -328,6 +385,7 @@ impl<'a> Eval<'a> {
     }
 
     fn expr(&mut self, t: &[Tok], i: &mut usize) -> Result<Tiles, String> {
+        let start = *i;
         let mut acc = self.operand(t, i)?;
         loop {
             if *i >= t.len() || t[*i] == Tok::Close {
@@ -352,7 +410,8 @@ impl<'a> Eval<'a> {
                 }
                 "NOT NET" => {
                     let names = self.net_names(t, i);
-                    self.net_select(&acc, &names, false)?
+                    let src = self.net_source(&t[start..], 0);
+                    self.net_select(&acc, src.as_deref(), &names, false)?
                 }
                 _ => {
                     let b = self.operand(t, i)?;
@@ -383,14 +442,18 @@ impl<'a> Eval<'a> {
     }
 
     /// Polygons of `a` on (or, `on == false`, not on) a net whose name matches one of `names`.
-    fn net_select(&self, a: &[Rect], names: &[String], on: bool) -> Result<Tiles, String> {
+    /// A derived layer carries the nets of its source layer (see [`Eval::net_source`]): each polygon takes the
+    /// net of the source-layer polygon it lies on.
+    fn net_select(&self, a: &[Rect], src: Option<&str>, names: &[String], on: bool) -> Result<Tiles, String> {
         let Some(conn) = &self.conn else {
             return Err("NET selects by net name: not evaluated before connectivity".into());
         };
+        let Some((polys, nets)) = src.and_then(|l| conn.layers.get(l)) else {
+            return Err("NET on a layer that carries no connectivity".into());
+        };
         let mut out = Vec::new();
         for p in region::polygons(a) {
-            // the net of the connected shape this polygon lies on
-            let net = conn.layers.values().find_map(|(polys, nets)| polys.iter().position(|q| region::overlaps(q, &p)).map(|k| nets[k]));
+            let net = polys.iter().position(|q| region::overlaps(q, &p)).map(|k| nets[k]);
             let hit = net.and_then(|n| conn.names[n].as_ref()).is_some_and(|nm| names.iter().any(|pat| name_matches(pat, nm)));
             if hit == on {
                 out.extend(p);
@@ -437,6 +500,67 @@ impl<'a> Eval<'a> {
         }?;
         *i += 1;
         Some(if neg { -v } else { v })
+    }
+
+    /// `PATHCHK [!]POWER|GROUND|LABELED [&& ...] [NOFLOAT]`: the nets meeting every term, as the union of their
+    /// polygons on the hard-connected layers (the lower layers of soft connections left out). `NOFLOAT` leaves
+    /// out nets no device pin is on. `||`, `PORTS ALSO` and a trailing layer are refused by name.
+    pub fn pathchk(&mut self, t: &[Tok], i: &mut usize) -> Result<Tiles, String> {
+        let (Some(conn), Some(paths)) = (self.conn.clone(), self.paths.clone()) else {
+            return Err("PATHCHK: not evaluated before device recognition".into());
+        };
+        let mut terms: Vec<(bool, String)> = Vec::new();
+        let mut nofloat = false;
+        loop {
+            let neg = matches!(t.get(*i), Some(Tok::Sym(s)) if s == "!");
+            if neg {
+                *i += 1;
+            }
+            match up(t.get(*i)).as_str() {
+                w @ ("POWER" | "GROUND" | "LABELED") => terms.push((neg, w.to_string())),
+                _ => return Err(format!("form not evaluated: PATHCHK `{}`", toks_text(&t[(*i).min(t.len())..]))),
+            }
+            *i += 1;
+            match t.get(*i) {
+                Some(Tok::Sym(s)) if s == "&&" => *i += 1,
+                Some(Tok::Word(w)) if w.eq_ignore_ascii_case("NOFLOAT") => {
+                    nofloat = true;
+                    *i += 1;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if *i < t.len() && t[*i] != Tok::Close {
+            return Err(format!("form not evaluated: PATHCHK ... `{}`", toks_text(&t[*i..])));
+        }
+        let soft_lower: BTreeSet<&str> = self.deck.connects.iter().filter(|c| c.soft).map(|c| c.b.as_str()).collect();
+        let pick = |n: usize| {
+            (!nofloat || paths.on_device[n])
+                && terms.iter().all(|(neg, w)| {
+                    let v = match w.as_str() {
+                        "POWER" => paths.power[n],
+                        "GROUND" => paths.ground[n],
+                        _ => paths.labeled[n],
+                    };
+                    v != *neg
+                })
+        };
+        let mut out = Vec::new();
+        let mut layers: Vec<&String> = conn.layers.keys().collect();
+        layers.sort();
+        for l in layers {
+            if soft_lower.contains(l.as_str()) {
+                continue;
+            }
+            let (polys, nets) = &conn.layers[l];
+            for (p, n) in polys.iter().zip(nets) {
+                if pick(*n) {
+                    out.extend_from_slice(p);
+                }
+            }
+        }
+        Ok(region::merge(&out))
     }
 
     fn prefix(&mut self, op: &str, t: &[Tok], i: &mut usize) -> Result<Tiles, String> {
@@ -510,10 +634,12 @@ impl<'a> Eval<'a> {
                 Ok(region::polygons(&a).into_iter().filter(|p| meets(&c, region::area(p) as f64 / um2)).flatten().collect())
             }
             "NET" => {
+                let src = self.net_source(&t[*i..], 0);
                 let a = self.operand(t, i)?;
                 let names = self.net_names(t, i);
-                self.net_select(&a, &names, true)
+                self.net_select(&a, src.as_deref(), &names, true)
             }
+            "PATHCHK" => self.pathchk(t, i),
             _ => Err(format!("form not evaluated: {op}")),
         }
     }
@@ -769,6 +895,8 @@ pub fn connectivity(ev: &mut Eval) -> Conn {
 pub struct Found {
     pub stmt: usize,
     pub device: Device,
+    /// The net of each node (`None` for a pin on no connected shape).
+    pub nets: Vec<Option<usize>>,
     /// Declared properties with no value, and why.
     pub refused: BTreeMap<String, String>,
 }
@@ -859,10 +987,12 @@ pub fn recognise(ev: &mut Eval, conn: &Conn) -> Recognised {
         let block = deck.property_block(d);
         for (k, s) in seeds.iter().enumerate() {
             match device_at(deck, conn, d, s, &layer_polys, &block, ev.lay.db_unit) {
-                Ok((nodes, props)) => {
+                Ok((pins, props)) => {
                     let kind = kind_of(deck, d);
+                    let (nodes, nets) = pins.into_iter().unzip();
                     out.found.push(Found {
                         stmt: si,
+                        nets,
                         device: Device { kind, name: format!("{kind}{}", out.found.len()), nodes, model: d.type_name().to_string(), params: props.values },
                         refused: props.refused,
                     });
@@ -875,6 +1005,9 @@ pub fn recognise(ev: &mut Eval, conn: &Conn) -> Recognised {
 }
 
 /// One device at one seed polygon: its pin nets (in the netlist order of its kind) and its properties.
+/// A pin's net: its name, and its id (`None` when the pin is on no connected shape).
+type PinNet = (String, Option<usize>);
+
 fn device_at(
     deck: &LvsDeck,
     conn: &Conn,
@@ -883,14 +1016,14 @@ fn device_at(
     layer_polys: &HashMap<String, Vec<Tiles>>,
     block: &Option<Vec<Tok>>,
     db_unit: f64,
-) -> Result<(Vec<String>, crate::deck_props::PropValues), String> {
-    let net_of = |l: &str, p: &Tiles| -> String {
+) -> Result<(Vec<PinNet>, crate::deck_props::PropValues), String> {
+    let net_of = |l: &str, p: &Tiles| -> PinNet {
         match conn.net_at(l, p) {
-            Some(n) => conn.net_name(n),
-            None => format!("{l}:floating"),
+            Some(n) => (conn.net_name(n), Some(n)),
+            None => (format!("{l}:floating"), None),
         }
     };
-    let mut pin_nets: Vec<(Option<String>, String)> = Vec::new();
+    let mut pin_nets: Vec<(Option<String>, PinNet)> = Vec::new();
     let mut pin_shapes: HashMap<String, Vec<Tiles>> = HashMap::new();
     let mut seen: Vec<&str> = Vec::new();
     for (l, _) in &d.pins {
@@ -907,11 +1040,11 @@ fn device_at(
         }
         let cand: Vec<Tiles> = layer_polys[l].iter().filter(|p| region::touches(p, s)).cloned().collect();
         let k = names.len();
-        let nets: Vec<String> = if cand.len() == k {
+        let nets: Vec<PinNet> = if cand.len() == k {
             cand.iter().map(|p| net_of(l, p)).collect()
         } else if cand.len() > k {
             // more shapes than pins: they must fall on exactly as many nets as there are pins
-            let mut by: Vec<String> = Vec::new();
+            let mut by: Vec<PinNet> = Vec::new();
             for p in &cand {
                 let n = net_of(l, p);
                 if !by.contains(&n) {
@@ -929,7 +1062,7 @@ fn device_at(
         pin_nets.extend(names.into_iter().zip(nets));
     }
     // the netlist order of the element: MOS d g s b; otherwise the deck's pin order
-    let nodes: Vec<String> = if matches!(deck.family(d), "mos") {
+    let nodes: Vec<PinNet> = if matches!(deck.family(d), "mos") {
         let get = |want: &str| pin_nets.iter().find(|(n, _)| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(want))).map(|(_, v)| v.clone());
         match (get("D"), get("G"), get("S"), get("B")) {
             (Some(dn), Some(g), Some(sn), Some(b)) => vec![dn, g, sn, b],
@@ -962,6 +1095,8 @@ pub struct Extracted {
     pub netlist: Netlist,
     pub recognised: Recognised,
     pub conn: Rc<Conn>,
+    /// The deck's ERC checks (empty when the deck selects none).
+    pub erc: Vec<crate::deck_erc::ErcCheck>,
 }
 
 /// Stage 5: the netlist (filtered devices left out).
@@ -981,7 +1116,9 @@ pub fn extract(lib: &Library, top: Option<&str>, deck: &LvsDeck) -> Result<Extra
     ev.conn = Some(conn.clone());
     let rec = recognise(&mut ev, &conn);
     let nl = netlist(deck, &lay.top, &conn, &rec);
-    Ok(Extracted { netlist: nl, recognised: rec, conn })
+    ev.paths = Some(Rc::new(crate::deck_erc::paths(&ev, &conn, &rec)));
+    let erc = crate::deck_erc::run(&mut ev);
+    Ok(Extracted { netlist: nl, recognised: rec, conn, erc })
 }
 
 /// The extraction as SPICE text, with what did not run as comments.
@@ -1005,6 +1142,24 @@ pub fn to_spice(x: &Extracted) -> String {
         for (k, why) in &f.refused {
             s.push_str(&format!("* {} property {k} refused: {why}\n", f.device.name));
         }
+    }
+    let (mut fail, mut not_run) = (0, 0);
+    for c in &x.erc {
+        let what = if c.selected { "ERC" } else { "ERC diagnostic" };
+        match &c.result {
+            Ok(n) => {
+                s.push_str(&format!("* {what} {}: {n} violation(s)\n", c.name));
+                fail += usize::from(c.selected && *n > 0);
+            }
+            Err(e) => {
+                s.push_str(&format!("* {what} {}: NOT RUN: {e}\n", c.name));
+                not_run += usize::from(c.selected);
+            }
+        }
+    }
+    if !x.erc.is_empty() {
+        let verdict = if fail > 0 { "FAIL" } else if not_run > 0 { "INCOMPLETE" } else { "PASS" };
+        s.push_str(&format!("* ERC verdict: {verdict} (selected checks failing {fail}, not run {not_run})\n"));
     }
     s.push_str(".ends\n");
     s

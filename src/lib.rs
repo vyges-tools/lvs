@@ -44,6 +44,8 @@ pub mod region;
 pub mod deck_props;
 /// Device extraction driven by the foundry LVS deck.
 pub mod deck_extract;
+/// The deck's ERC checks, run over the extracted layout.
+pub mod deck_erc;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COPYRIGHT: &str = "© 2026 Vyges. All Rights Reserved.  https://vyges.com";
