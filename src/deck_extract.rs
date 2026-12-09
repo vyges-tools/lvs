@@ -197,6 +197,8 @@ pub struct Eval<'a> {
     /// Names a rule check defines for itself (`name = expression` inside the check).
     locals: BTreeSet<String>,
     local_defs: HashMap<String, Vec<Tok>>,
+    /// The nets the last `PATHCHK` evaluated selected.
+    pub last_pathchk: Option<BTreeSet<usize>>,
     stack: Vec<String>,
 }
 
@@ -254,7 +256,7 @@ const PREFIX: &[&str] = &["OR", "AND", "COPY", "SIZE", "EXTENTS", "EXTENT", "HOL
 impl<'a> Eval<'a> {
     pub fn new(deck: &'a LvsDeck, lay: &'a Layout) -> Eval<'a> {
         let defs = deck.defs.iter().map(|(n, t, _)| (n.as_str(), t.as_slice())).collect();
-        Eval { deck, lay, defs, cache: HashMap::new(), conn: None, paths: None, locals: BTreeSet::new(), local_defs: HashMap::new(), stack: Vec::new() }
+        Eval { deck, lay, defs, cache: HashMap::new(), conn: None, paths: None, locals: BTreeSet::new(), local_defs: HashMap::new(), last_pathchk: None, stack: Vec::new() }
     }
 
     fn is_layer(&self, w: &str) -> bool {
@@ -503,7 +505,7 @@ impl<'a> Eval<'a> {
     }
 
     /// `PATHCHK [!]POWER|GROUND|LABELED [&& ...] [NOFLOAT]`: the nets meeting every term, as the union of their
-    /// polygons on the hard-connected layers (the lower layers of soft connections left out). `NOFLOAT` leaves
+    /// polygons on every connected layer; the selected nets are kept in `last_pathchk` (results count nodes). `NOFLOAT` leaves
     /// out nets no device pin is on. `||`, `PORTS ALSO` and a trailing layer are refused by name.
     pub fn pathchk(&mut self, t: &[Tok], i: &mut usize) -> Result<Tiles, String> {
         let (Some(conn), Some(paths)) = (self.conn.clone(), self.paths.clone()) else {
@@ -534,7 +536,6 @@ impl<'a> Eval<'a> {
         if *i < t.len() && t[*i] != Tok::Close {
             return Err(format!("form not evaluated: PATHCHK ... `{}`", toks_text(&t[*i..])));
         }
-        let soft_lower: BTreeSet<&str> = self.deck.connects.iter().filter(|c| c.soft).map(|c| c.b.as_str()).collect();
         let pick = |n: usize| {
             (!nofloat || paths.on_device[n])
                 && terms.iter().all(|(neg, w)| {
@@ -550,9 +551,6 @@ impl<'a> Eval<'a> {
         let mut layers: Vec<&String> = conn.layers.keys().collect();
         layers.sort();
         for l in layers {
-            if soft_lower.contains(l.as_str()) {
-                continue;
-            }
             let (polys, nets) = &conn.layers[l];
             for (p, n) in polys.iter().zip(nets) {
                 if pick(*n) {
@@ -560,6 +558,7 @@ impl<'a> Eval<'a> {
                 }
             }
         }
+        self.last_pathchk = Some((0..conn.nnets).filter(|n| pick(*n)).collect());
         Ok(region::merge(&out))
     }
 
