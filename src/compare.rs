@@ -84,6 +84,10 @@ fn props_compatible(
     })
 }
 
+/// What a relative `TRACE PROPERTY` tolerance of 1 means as a fraction of the source value. Read as a percent
+/// (0.01): a written 0.1 allows 0.1 %. The other reading, a fraction (1.0, so 0.1 allows 10 %), is this one line.
+pub const TRACE_RELATIVE_UNIT: f64 = 0.01;
+
 /// A tolerance written in a deck's `TRACE PROPERTY`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tol {
@@ -145,7 +149,7 @@ impl DeckTolerances {
                 ));
                 continue;
             };
-            let tol = if tr.absolute { Tol::Absolute(v) } else { Tol::Relative(v / 100.0) };
+            let tol = if tr.absolute { Tol::Absolute(v) } else { Tol::Relative(v * TRACE_RELATIVE_UNIT) };
             let key = tr.model.as_deref().unwrap_or(&tr.element).to_ascii_lowercase();
             t.by_type.entry(key).or_default().push(Traced {
                 source: tr.source.to_ascii_lowercase(),
