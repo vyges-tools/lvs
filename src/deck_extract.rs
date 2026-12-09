@@ -1090,6 +1090,9 @@ fn filtered(deck: &LvsDeck, model: &str) -> bool {
     })
 }
 
+/// A probed layer: polygons and area, or why it was not evaluated.
+pub type Probe = Result<(usize, i64), String>;
+
 /// The whole extraction: what came out and what did not run.
 pub struct Extracted {
     pub netlist: Netlist,
@@ -1098,7 +1101,7 @@ pub struct Extracted {
     /// The deck's ERC checks (empty when the deck selects none).
     pub erc: Vec<crate::deck_erc::ErcCheck>,
     /// The probed layers: polygons and area in database units, or why not evaluated.
-    pub probes: Vec<(String, Result<(usize, i64), String>)>,
+    pub probes: Vec<(String, Probe)>,
 }
 
 /// Stage 5: the netlist (filtered devices left out).
