@@ -1097,6 +1097,8 @@ pub struct Extracted {
     pub conn: Rc<Conn>,
     /// The deck's ERC checks (empty when the deck selects none).
     pub erc: Vec<crate::deck_erc::ErcCheck>,
+    /// The probed layers: polygons and area in database units, or why not evaluated.
+    pub probes: Vec<(String, Result<(usize, i64), String>)>,
 }
 
 /// Stage 5: the netlist (filtered devices left out).
@@ -1110,6 +1112,11 @@ pub fn netlist(deck: &LvsDeck, top: &str, conn: &Conn, rec: &Recognised) -> Netl
 
 /// Extract `lib`'s top cell under `deck`: the driver calls the stages in order.
 pub fn extract(lib: &Library, top: Option<&str>, deck: &LvsDeck) -> Result<Extracted, String> {
+    extract_probed(lib, top, deck, &[])
+}
+
+/// [`extract`], then the named layers evaluated and reported (a debugging aid: what a layer came to).
+pub fn extract_probed(lib: &Library, top: Option<&str>, deck: &LvsDeck, probe: &[String]) -> Result<Extracted, String> {
     let lay = read_layout(lib, top)?;
     let mut ev = Eval::new(deck, &lay);
     let conn = Rc::new(connectivity(&mut ev));
@@ -1118,7 +1125,8 @@ pub fn extract(lib: &Library, top: Option<&str>, deck: &LvsDeck) -> Result<Extra
     let nl = netlist(deck, &lay.top, &conn, &rec);
     ev.paths = Some(Rc::new(crate::deck_erc::paths(&ev, &conn, &rec)));
     let erc = crate::deck_erc::run(&mut ev);
-    Ok(Extracted { netlist: nl, recognised: rec, conn, erc })
+    let probes = probe.iter().map(|l| (l.clone(), ev.layer(l).map(|t| (region::polygons(&t).len(), region::area(&t))))).collect();
+    Ok(Extracted { netlist: nl, recognised: rec, conn, erc, probes })
 }
 
 /// The extraction as SPICE text, with what did not run as comments.
@@ -1141,6 +1149,12 @@ pub fn to_spice(x: &Extracted) -> String {
     for f in &x.recognised.found {
         for (k, why) in &f.refused {
             s.push_str(&format!("* {} property {k} refused: {why}\n", f.device.name));
+        }
+    }
+    for (l, r) in &x.probes {
+        match r {
+            Ok((n, a)) => s.push_str(&format!("* probe {l}: {n} polygon(s), area {a}\n")),
+            Err(e) => s.push_str(&format!("* probe {l}: NOT EVALUATED: {e}\n")),
         }
     }
     let (mut fail, mut not_run) = (0, 0);

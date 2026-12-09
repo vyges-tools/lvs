@@ -43,7 +43,7 @@ usage:
   vyges loom lvs extract GDS (--rules RULES | --pdk NAME) [--top CELL] [-o out.spice]
   vyges loom lvs check   JOB
   vyges loom lvs deck-inventory DECK [-o OUT]
-  vyges loom lvs deck-extract GDS --deck DECK [--top CELL] [-o OUT]
+  vyges loom lvs deck-extract GDS --deck DECK [--top CELL] [--probe L1,L2] [-o OUT]
   vyges loom lvs demo         [-o OUT] [--json]
 
 A JOB is a small declarative `.lvs` file: the layout side as a SPICE netlist
@@ -111,6 +111,7 @@ struct Cli {
     star: bool,
     rules: Option<String>,
     deck: Option<String>,
+    probe: Vec<String>,
     pdk: Option<String>,
     top: Option<String>,
 }
@@ -143,6 +144,10 @@ fn parse_cli(args: &[String]) -> Cli {
         match args[i].as_str() {
             "-o" => {
                 c.out = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--probe" => {
+                c.probe.extend(args.get(i + 1).map(|v| v.split(',').map(String::from).collect::<Vec<_>>()).unwrap_or_default());
                 i += 1;
             }
             "--deck" => {
@@ -463,7 +468,7 @@ pub fn main() {
                     exit(2);
                 }
             };
-            match vyges_lvs::deck_extract::extract(&lib, cli.top.as_deref(), &d) {
+            match vyges_lvs::deck_extract::extract_probed(&lib, cli.top.as_deref(), &d, &cli.probe) {
                 Ok(x) => write_out(&vyges_lvs::deck_extract::to_spice(&x), &cli),
                 Err(e) => {
                     diag!("error: {e}");
