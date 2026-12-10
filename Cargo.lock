@@ -154,7 +154,7 @@ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 [[package]]
 name = "vyges-events"
 version = "0.1.56"
-source = "git+https://github.com/vyges-tools/events?branch=main#fbeaba52516c5a210cf37648edd1327f28596420"
+source = "git+https://github.com/vyges-tools/events?branch=main#6b8d97d1735a4ab139737e208a982f50bfdb119d"
 dependencies = [
  "libc",
  "serde",
@@ -164,12 +164,12 @@ dependencies = [
 [[package]]
 name = "vyges-geom"
 version = "0.1.56"
-source = "git+https://github.com/vyges-tools/geom?branch=main#64a18df2ab38a6ca7ee409f25ce82a4501018725"
+source = "git+https://github.com/vyges-tools/geom?branch=main#5f9e382cde5c8eb96373b90a153c43e1ea582c78"
 
 [[package]]
 name = "vyges-layout"
 version = "0.1.56"
-source = "git+https://github.com/vyges-tools/layout?branch=main#bd8702f42f8b933f380e596113a123a45d6a52a3"
+source = "git+https://github.com/vyges-tools/layout?branch=main#33d9931fcc63637e2d276a4597d45da38f3f2be3"
 dependencies = [
  "miniz_oxide",
  "vyges-geom",
@@ -178,7 +178,7 @@ dependencies = [
 [[package]]
 name = "vyges-loom"
 version = "0.1.56"
-source = "git+https://github.com/vyges-tools/loom?branch=main#faeffb5a7524a5da03f45e0ac972c4f1e62d1b6f"
+source = "git+https://github.com/vyges-tools/loom?branch=main#58e2aec2db9d26774ae00c546323b052f3c0ef94"
 dependencies = [
  "miniz_oxide",
  "regex",
