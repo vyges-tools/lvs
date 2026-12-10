@@ -178,7 +178,7 @@ dependencies = [
 [[package]]
 name = "vyges-loom"
 version = "0.1.56"
-source = "git+https://github.com/vyges-tools/loom?branch=main#743d6adf0af62b080b897587be286e28bcc7de6a"
+source = "git+https://github.com/vyges-tools/loom?branch=deck-tvf#ed54ae0754853036e4e0b90e263a7ef8c66b8260"
 dependencies = [
  "miniz_oxide",
  "regex",
